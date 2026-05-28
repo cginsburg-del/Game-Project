@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tennis Pong</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #1b4d1e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      font-family: Georgia, serif;
+      color: #fff;
+      overflow: hidden;
+    }
+
+    h1 {
+      font-size: 2rem;
+      letter-spacing: 0.35em;
+      margin-bottom: 10px;
+      color: #d4f532;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.6);
+    }
+
+    #game-wrapper { position: relative; }
+
+    canvas {
+      display: block;
+      border: 3px solid #2a6b2e;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.7);
+    }
+
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,0,0.76);
+      gap: 14px;
+      transition: opacity 0.25s;
+    }
+
+    #overlay.hidden { opacity: 0; pointer-events: none; }
+
+    #overlay-title {
+      font-size: 2.2rem;
+      letter-spacing: 0.2em;
+      color: #d4f532;
+      text-shadow: 0 0 20px rgba(212,245,50,0.5);
+    }
+
+    #overlay-subtitle {
+      font-size: 0.95rem;
+      color: #ccc;
+      text-align: center;
+      line-height: 1.9;
+      white-space: pre-line;
+    }
+
+    #start-btn {
+      margin-top: 8px;
+      padding: 13px 40px;
+      font-size: 1rem;
+      font-family: Georgia, serif;
+      font-weight: bold;
+      letter-spacing: 0.12em;
+      background: #d4f532;
+      color: #1b3a1b;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background 0.18s, transform 0.1s;
+    }
+
+    #start-btn:hover { background: #e0ff50; transform: scale(1.04); }
+
+    #controls-hint {
+      font-size: 0.78rem;
+      color: #666;
+      letter-spacing: 0.08em;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <h1>TENNIS PONG</h1>
+  <div id="game-wrapper">
+    <canvas id="canvas"></canvas>
+    <div id="overlay">
+      <div id="overlay-title">TENNIS PONG</div>
+      <div id="overlay-subtitle"></div>
+      <button id="start-btn">START GAME</button>
+      <div id="controls-hint"></div>
+    </div>
+  </div>
+
+  <script>
+    const canvas  = document.getElementById('canvas');
+    const ctx     = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const overlaySub   = document.getElementById('overlay-subtitle');
+    const startBtn     = document.getElementById('start-btn');
+    const controlsHint = document.getElementById('controls-hint');
+
+    const W = 900, H = 580;
+    canvas.width = W; canvas.height = H;
+
+    // ── Court geometry ────────────────────────────────────────────
+    // Real tennis: court 78ft long x 36ft wide (doubles), 27ft (singles)
+    // Service boxes are 21ft deep — 54% of each 39ft half-court
+    // Back-court (behind service line) is 18ft — 46% of each half
+
+    const OOB_END  = 90;   // px from left/right edge to baseline (bigger end zones)
+    const OOB_SIDE = 45;   // px from top/bottom edge to doubles sideline
+    const DBL_SIDE = 28;   // alley width (doubles to singles sideline)
+
+    // Singles court bounds
+    const CX1 = OOB_END;
+    const CX2 = W - OOB_END;
+    const CY1 = OOB_SIDE + DBL_SIDE;
+    const CY2 = H - OOB_SIDE - DBL_SIDE;
+
+    // Doubles sidelines
+    const DY1 = OOB_SIDE;
+    const DY2 = H - OOB_SIDE;
+
+    // Net x
+    const NX = W / 2;
+
+    // Service lines: 54% of each half-court from net inward
+    const HALF_W = (CX2 - CX1) / 2;
+    const SL = NX - HALF_W * 0.54;   // left service line
+    const SR = NX + HALF_W * 0.54;   // right service line
+
+    const M = OOB_END;
+
+    // ── State ─────────────────────────────────────────────────────
+    const state = {
+      phase: 'start',
+      playerScore: 0,
+      aiScore: 0,
+      serveHitDone: false,
+      serverIsPlayer: true,
+      serveDepth: 'normal',
+      aiServeTimer: 0,
+      lastShotType: null,
+      shotIndicatorTimer: 0
+    };
+    const PADDLE_W    = 14;
+    const PADDLE_H    = 80;   // hitbox height — racket head drawn at fixed 34px radius
+    const PADDLE_SPEED = 6;
+    const WINNING_SCORE = 7;
+    const BALL_R      = 9;
+    const BALL_SPEED_0 = 5;
+    const BALL_SPEED_MAX = 13;
+    const AI_SPEED    = 4.3;
+
+    const player = { x: CX1,                  y: H/2 - PADDLE_H/2, w: PADDLE_W, h: PADDLE_H };
+    const ai     = { x: CX2 - PADDLE_W,       y: H/2 - PADDLE_H/2, w: PADDLE_W, h: PADDLE_H };
+    const ball   = { x: W/2, y: H/2, dx: 0, dy: 0 };
+
+    // ── Input ─────────────────────────────────────────────────────
+    const keys = {};
+    document.addEventListener('keydown', e => {
+      keys[e.key] = true;
+      if (e.key === ' ') {
+        e.preventDefault();
+        if (state.phase === 'start' || state.phase === 'over') { startGame(); return; }
+        if (state.phase === 'serving' && state.serverIsPlayer) { fireServe(); return; }
+        if (state.phase === 'playing') pauseGame();
+        else if (state.phase === 'paused') resumeGame();
+      }
+      if (e.key === 'Escape') {
+        if (state.phase === 'playing') pauseGame();
+        else if (state.phase === 'paused') resumeGame();
+      }
+    });
+    document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+    // ── Prepare serve (park ball, wait for input) ─────────────────
+    function prepareServe(serverIsPlayer) {
+      state.serveHitDone   = false;
+      state.serverIsPlayer = serverIsPlayer;
+      state.serveDepth     = 'normal';
+      state.phase          = 'serving';
+      ball.dx = 0; ball.dy = 0;
+
+      if (serverIsPlayer) {
+        ball.x = player.x + player.w + BALL_R + 2;
+        ball.y = player.y + player.h / 2;
+        state.aiServeTimer = 0;
+      } else {
+        ball.x = ai.x - BALL_R - 2;
+        ball.y = ai.y + ai.h / 2;
+        state.aiServeTimer = 90; // ~1.5s at 60fps then AI fires
+      }
+    }
+
+    // ── Fire the serve with chosen depth ─────────────────────────
+    function fireServe(depth) {
+      if (!depth) depth = state.serveDepth;
+      state.serveHitDone = false;
+      state.phase = 'playing';
+
+      if (state.serverIsPlayer) {
+        // Player serves rightward into right service box (NX to SR, CY1 to CY2)
+        const targetX = NX + (SR - NX) * (depth === 'short' ? 0.2 : depth === 'deep' ? 0.85 : 0.5);
+        const targetY = CY1 + Math.random() * (CY2 - CY1);
+        const dist    = Math.hypot(targetX - ball.x, targetY - ball.y);
+        const spd     = depth === 'deep' ? BALL_SPEED_0 * 1.5 : depth === 'short' ? BALL_SPEED_0 * 0.55 : BALL_SPEED_0;
+        ball.dx =  spd * (targetX - ball.x) / dist;
+        ball.dy =  spd * (targetY - ball.y) / dist;
+      } else {
+        // AI serves leftward into left service box (SL to NX, CY1 to CY2)
+        const targetX = SL + (NX - SL) * (depth === 'short' ? 0.8 : depth === 'deep' ? 0.15 : 0.5);
+        const targetY = CY1 + Math.random() * (CY2 - CY1);
+        const dist    = Math.hypot(targetX - ball.x, targetY - ball.y);
+        const spd     = depth === 'deep' ? BALL_SPEED_0 * 1.5 : depth === 'short' ? BALL_SPEED_0 * 0.55 : BALL_SPEED_0;
+        ball.dx = -spd * Math.abs((targetX - ball.x) / dist);
+        ball.dy =  spd * (targetY - ball.y) / dist;
+      }
+    }
+
+    // ── Lifecycle ─────────────────────────────────────────────────
+    function startGame() {
+      state.playerScore = 0; state.aiScore = 0;
+      player.y = H/2 - PADDLE_H/2;
+      ai.y     = H/2 - PADDLE_H/2;
+      hideOverlay();
+      prepareServe(true);
+    }
+    function pauseGame()  { state.phase = 'paused'; showOverlay('PAUSED', '', 'RESUME', 'SPACE or ESC to resume'); }
+    function resumeGame() { hideOverlay(); state.phase = state.serverIsPlayer !== undefined && ball.dx === 0 ? 'serving' : 'playing'; }
+
+    function showOverlay(title, sub, btn, hint) {
+      overlayTitle.textContent = title;
+      overlaySub.textContent   = sub;
+      startBtn.textContent     = btn;
+      controlsHint.textContent = hint;
+      overlay.classList.remove('hidden');
+    }
+    function hideOverlay() { overlay.classList.add('hidden'); }
+
+    function showStart() {
+      showOverlay(
+        'TENNIS PONG',
+        'Player vs Computer\nFirst to 7 points wins!',
+        'START GAME',
+        '↑ / ↓ to move  •  W = deep serve/shot  •  S = short serve/shot  •  SPACE to serve / pause'
+      );
+    }
+    function showGameOver(winner) {
+      const title = winner === 'player' ? 'YOU WIN!' : 'AI WINS!';
+      showOverlay(title, `Score: ${state.playerScore} – ${state.aiScore}`, 'PLAY AGAIN', '');
+    }
+
+    // ── Update ────────────────────────────────────────────────────
+    function update() {
+      if (state.phase !== 'playing' && state.phase !== 'serving') return;
+
+      // Player movement (arrow keys always move), clamped to singles court
+      if (keys['ArrowUp']   && player.y > CY1)            player.y -= PADDLE_SPEED;
+      if (keys['ArrowDown'] && player.y + PADDLE_H < CY2)  player.y += PADDLE_SPEED;
+
+      // ── Serving phase ──────────────────────────────────────────
+      if (state.phase === 'serving') {
+        // Read depth choice from held keys
+        state.serveDepth = (keys['w'] || keys['W']) ? 'deep'
+                         : (keys['s'] || keys['S']) ? 'short'
+                         : 'normal';
+
+        if (state.serverIsPlayer) {
+          // Ball sits on player's racket
+          ball.x = player.x + player.w + BALL_R + 2;
+          ball.y = player.y + player.h / 2;
+        } else {
+          // AI serve: count down then auto-fire with random depth
+          state.aiServeTimer--;
+          ball.x = ai.x - BALL_R - 2;
+          ball.y = ai.y + ai.h / 2;
+          if (state.aiServeTimer <= 0) {
+            const depths = ['deep', 'normal', 'short'];
+            fireServe(depths[Math.floor(Math.random() * depths.length)]);
+          }
+        }
+        return; // don't move ball while serving
+      }
+
+      // ── Playing phase ──────────────────────────────────────────
+
+      // AI tracks ball, clamped to singles court
+      const aiMid = ai.y + PADDLE_H / 2;
+      if (aiMid < ball.y - 4) ai.y = Math.min(ai.y + AI_SPEED, CY2 - PADDLE_H);
+      else if (aiMid > ball.y + 4) ai.y = Math.max(ai.y - AI_SPEED, CY1);
+
+      ball.x += ball.dx;
+      ball.y += ball.dy;
+
+      // Wall bounce off singles sidelines
+      if (ball.y - BALL_R <= CY1) { ball.y = CY1 + BALL_R; ball.dy =  Math.abs(ball.dy); }
+      if (ball.y + BALL_R >= CY2) { ball.y = CY2 - BALL_R; ball.dy = -Math.abs(ball.dy); }
+
+      // Player racket hit
+      if (ball.dx < 0 &&
+          ball.x - BALL_R <= player.x + player.w &&
+          ball.x + BALL_R >= player.x &&
+          ball.y >= player.y && ball.y <= player.y + player.h) {
+        ball.x = player.x + player.w + BALL_R;
+        const shotType = (keys['w'] || keys['W']) ? 'deep'
+                       : (keys['s'] || keys['S']) ? 'short'
+                       : 'normal';
+        state.lastShotType = shotType;
+        state.shotIndicatorTimer = 45;
+        reflect(player, shotType);
+      }
+
+      // AI racket hit
+      if (ball.dx > 0 &&
+          ball.x + BALL_R >= ai.x &&
+          ball.x - BALL_R <= ai.x + ai.w &&
+          ball.y >= ai.y && ball.y <= ai.y + ai.h) {
+        ball.x = ai.x - BALL_R;
+        reflect(ai, 'normal');
+      }
+
+      // Score — ball passes the baselines
+      if (ball.x < CX1 - BALL_R) {
+        state.aiScore++;
+        checkWin('ai');
+        if (state.phase === 'playing') prepareServe(false);
+      }
+      if (ball.x > CX2 + BALL_R) {
+        state.playerScore++;
+        checkWin('player');
+        if (state.phase === 'playing') prepareServe(true);
+      }
+
+      // Mark serve as done once ball crosses the net
+      if (!state.serveHitDone && Math.abs(ball.x - NX) < Math.abs(ball.dx) + 4) {
+        state.serveHitDone = true;
+      }
+
+      if (state.shotIndicatorTimer > 0) state.shotIndicatorTimer--;
+    }
+
+    function reflect(paddle, shotType) {
+      const rel   = (ball.y - (paddle.y + paddle.h/2)) / (paddle.h/2);
+      const dir   = ball.dx > 0 ? -1 : 1;
+      const speed = Math.min(Math.hypot(ball.dx, ball.dy) * 1.05, BALL_SPEED_MAX);
+
+      // Shot depth: deep = flat low angle (more dx, less dy), short = steep angle (less dx, more dy)
+      // Normal uses the paddle hit position as before
+      let angle;
+      if (shotType === 'deep') {
+        // Flat shot: small angle regardless of hit position, faster
+        angle = rel * (Math.PI / 8);
+      } else if (shotType === 'short') {
+        // Steep angle: more dy, slows down slightly
+        angle = rel * (Math.PI / 3.5) + (dir > 0 ? 0.35 : -0.35);
+      } else {
+        angle = rel * (Math.PI / 3.5);
+      }
+
+      const adjustedSpeed = shotType === 'deep'  ? Math.min(speed * 1.5, BALL_SPEED_MAX)
+                          : shotType === 'short' ? speed * 0.55
+                          : speed;
+
+      ball.dx = dir * adjustedSpeed * Math.cos(angle);
+      ball.dy = adjustedSpeed * Math.sin(angle);
+    }
+
+    function checkWin(scorer) {
+      if (state.playerScore >= WINNING_SCORE || state.aiScore >= WINNING_SCORE) {
+        state.phase = 'over';
+        showGameOver(scorer);
+      }
+    }
+
+    // ── Draw: Court ───────────────────────────────────────────────
+    function drawCourt() {
+      // ── Out-of-bounds surround (darker grass) ──
+      ctx.fillStyle = '#1e5c28';
+      ctx.fillRect(0, 0, W, H);
+
+      // ── Mowing stripes across full canvas ──
+      const sh = 45;
+      for (let y = 0; y < H; y += sh * 2) {
+        ctx.fillStyle = 'rgba(0,0,0,0.07)';
+        ctx.fillRect(0, y, W, sh);
+      }
+
+      // ── In-bounds court surface (singles + alleys between DY1/DY2 and CX1/CX2) ──
+      ctx.fillStyle = '#2d7a3a';
+      ctx.fillRect(CX1, DY1, CX2 - CX1, DY2 - DY1);
+
+      // ── Doubles alleys (slightly different shade) ──
+      ctx.fillStyle = 'rgba(255,255,255,0.04)';
+      ctx.fillRect(CX1, DY1, CX2 - CX1, CY1 - DY1);           // top alley
+      ctx.fillRect(CX1, CY2, CX2 - CX1, DY2 - CY2);           // bottom alley
+
+      // ── All white court lines ──
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = 2.5;
+      ctx.lineJoin = 'round';
+
+      // Doubles sidelines (full length)
+      ctx.beginPath(); ctx.moveTo(CX1, DY1); ctx.lineTo(CX2, DY1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(CX1, DY2); ctx.lineTo(CX2, DY2); ctx.stroke();
+
+      // Singles sidelines
+      ctx.beginPath(); ctx.moveTo(CX1, CY1); ctx.lineTo(CX2, CY1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(CX1, CY2); ctx.lineTo(CX2, CY2); ctx.stroke();
+
+      // Baselines (left and right ends)
+      ctx.beginPath(); ctx.moveTo(CX1, DY1); ctx.lineTo(CX1, DY2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(CX2, DY1); ctx.lineTo(CX2, DY2); ctx.stroke();
+
+      // Service lines (vertical, one each side of net)
+      ctx.beginPath(); ctx.moveTo(SL, CY1); ctx.lineTo(SL, CY2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(SR, CY1); ctx.lineTo(SR, CY2); ctx.stroke();
+
+      // Centre service line (horizontal mid between service lines)
+      const midY = (CY1 + CY2) / 2;
+      ctx.beginPath(); ctx.moveTo(SL, midY); ctx.lineTo(SR, midY); ctx.stroke();
+
+      // Centre marks on baselines (short tick at midpoint)
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(CX1, midY - 8); ctx.lineTo(CX1, midY + 8); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(CX2, midY - 8); ctx.lineTo(CX2, midY + 8); ctx.stroke();
+
+      // ── Highlight target service box during serve ──
+      if ((state.phase === 'playing' && !state.serveHitDone) || state.phase === 'serving') {
+        const servingPlayer = state.serverIsPlayer;
+        const boxX = servingPlayer ? NX : SL;
+        const boxW = SR - NX;
+        const col       = state.serveDepth === 'deep'  ? 'rgba(91,200,255,0.15)'
+                        : state.serveDepth === 'short' ? 'rgba(255,179,71,0.15)'
+                        : 'rgba(212,245,50,0.13)';
+        const colStroke = state.serveDepth === 'deep'  ? 'rgba(91,200,255,0.6)'
+                        : state.serveDepth === 'short' ? 'rgba(255,179,71,0.6)'
+                        : 'rgba(212,245,50,0.5)';
+        ctx.fillStyle = col;
+        ctx.fillRect(boxX, CY1, boxW, CY2 - CY1);
+        ctx.strokeStyle = colStroke;
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(boxX, CY1, boxW, CY2 - CY1);
+      }
+    }
+
+    // ── Draw: Net ─────────────────────────────────────────────────
+    function drawNet() {
+      const nx = NX, nw = 7;
+      const ny = DY1, nh = DY2 - DY1;
+
+      // Net shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(nx - nw/2 + 2, ny, nw, nh);
+
+      // Net body
+      ctx.fillStyle = '#111830';
+      ctx.fillRect(nx - nw/2, ny, nw, nh);
+
+      // Horizontal mesh threads
+      ctx.strokeStyle = 'rgba(70,80,130,0.85)';
+      ctx.lineWidth = 0.5;
+      for (let y = ny + 10; y < ny + nh; y += 13) {
+        ctx.beginPath(); ctx.moveTo(nx - nw/2, y); ctx.lineTo(nx + nw/2, y); ctx.stroke();
+      }
+      // Vertical mesh threads
+      for (let x = nx - nw/2 + 1.5; x < nx + nw/2; x += 2.5) {
+        ctx.beginPath(); ctx.moveTo(x, ny); ctx.lineTo(x, ny + nh); ctx.stroke();
+      }
+
+      // White top band
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillRect(nx - nw/2, ny, nw, 5);
+
+      // Posts at doubles sidelines
+      ctx.fillStyle = '#b0b0b0';
+      ctx.fillRect(nx - nw/2 - 3, ny,       4, 20);
+      ctx.fillRect(nx + nw/2 - 1, ny,       4, 20);
+      ctx.fillRect(nx - nw/2 - 3, ny+nh-20, 4, 20);
+      ctx.fillRect(nx + nw/2 - 1, ny+nh-20, 4, 20);
+    }
+
+    // ── Draw: Racket ──────────────────────────────────────────────
+    function drawRacket(paddle, isPlayer) {
+      const cx = paddle.x + paddle.w / 2;
+      const cy = paddle.y + paddle.h / 2;
+
+      // Racket proportions based on reference image:
+      // Head is tall narrow oval — roughly 2.8:1 height:width ratio
+      const headRx  = 13;   // horizontal radius
+      const headRy  = 36;   // vertical radius
+      const throatH = 10;   // gap between head bottom and shaft start
+      const shaftL  = 22;   // shaft (handle) length — short stub
+      const shaftW  = 4;    // shaft width
+      const gripW   = 5;    // slightly wider at grip end
+
+      // Racket points (player racket faces right, AI faces left)
+      // Head centre at cy, shaft extends away from court (left for player, right for AI)
+      const dir = isPlayer ? -1 : 1; // direction handle extends from head
+      const headCX = cx;
+      const shaftStartX = headCX + dir * (headRx - 2);
+      const shaftEndX   = shaftStartX + dir * (throatH + shaftL);
+
+      ctx.save();
+
+      // ── Shaft / handle ────────────────────────────────────────
+      // Taper: slightly wider at the end (grip) than at throat
+      ctx.beginPath();
+      ctx.moveTo(shaftStartX,            cy - shaftW/2);
+      ctx.lineTo(shaftEndX,              cy - gripW/2);
+      ctx.lineTo(shaftEndX,              cy + gripW/2);
+      ctx.lineTo(shaftStartX,            cy + shaftW/2);
+      ctx.closePath();
+      ctx.fillStyle = '#5a2e10';
+      ctx.fill();
+
+      // Grip tape stripes
+      ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+      ctx.lineWidth = 1;
+      const stripes = 4;
+      for (let i = 1; i <= stripes; i++) {
+        const tx = shaftStartX + dir * (throatH + (shaftL * i / (stripes + 1)));
+        ctx.beginPath();
+        ctx.moveTo(tx, cy - gripW/2 - 1);
+        ctx.lineTo(tx, cy + gripW/2 + 1);
+        ctx.stroke();
+      }
+
+      // ── Head frame ────────────────────────────────────────────
+      ctx.strokeStyle = '#5c3317';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.ellipse(headCX, cy, headRx, headRy, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Inner rim
+      ctx.strokeStyle = '#7a4520';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.ellipse(headCX, cy, headRx - 3, headRy - 3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // ── Strings clipped to head ───────────────────────────────
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(headCX, cy, headRx - 4, headRy - 4, 0, 0, Math.PI * 2);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(210,195,140,0.85)';
+      ctx.lineWidth = 0.7;
+      const sp = 4;
+      for (let x = headCX - headRx; x <= headCX + headRx; x += sp) {
+        ctx.beginPath(); ctx.moveTo(x, cy - headRy); ctx.lineTo(x, cy + headRy); ctx.stroke();
+      }
+      for (let y = cy - headRy; y <= cy + headRy; y += sp) {
+        ctx.beginPath(); ctx.moveTo(headCX - headRx, y); ctx.lineTo(headCX + headRx, y); ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.restore();
+    }
+
+    // ── Draw: Tennis Ball ─────────────────────────────────────────
+    function drawBall(x, y) {
+      const r = BALL_R;
+
+      // Felt gradient
+      const grad = ctx.createRadialGradient(x - r*0.3, y - r*0.35, r*0.05, x, y, r);
+      grad.addColorStop(0, '#e2ff55');
+      grad.addColorStop(0.6, '#c8f000');
+      grad.addColorStop(1, '#8fac00');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Seam curves — clip to ball circle
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.78)';
+      ctx.lineWidth = 1.4;
+      ctx.lineCap = 'round';
+
+      // Left seam
+      ctx.beginPath();
+      ctx.moveTo(x + r*0.12, y - r);
+      ctx.bezierCurveTo(x - r*0.85, y - r*0.35, x - r*0.85, y + r*0.35, x + r*0.12, y + r);
+      ctx.stroke();
+
+      // Right seam
+      ctx.beginPath();
+      ctx.moveTo(x - r*0.12, y - r);
+      ctx.bezierCurveTo(x + r*0.85, y - r*0.35, x + r*0.85, y + r*0.35, x - r*0.12, y + r);
+      ctx.stroke();
+
+      ctx.restore();
+
+      // Subtle specular highlight
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.ellipse(x - r*0.3, y - r*0.35, r*0.28, r*0.18, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // ── Draw: Shot indicator ──────────────────────────────────────
+    function drawShotIndicator() {
+      if (!state.shotIndicatorTimer || state.shotIndicatorTimer <= 0) return;
+      const alpha = Math.min(1, state.shotIndicatorTimer / 15);
+      const label = state.lastShotType === 'deep' ? '▲ DEEP' : state.lastShotType === 'short' ? '▼ SHORT' : null;
+      if (!label) return;
+      const color = state.lastShotType === 'deep' ? '#5bc8ff' : '#ffb347';
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.font = 'bold 13px Georgia';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'left';
+      ctx.fillText(label, player.x + player.w + 18, player.y + player.h / 2 + 5);
+      ctx.restore();
+    }
+
+    // ── Draw: Shot / Serve hint ───────────────────────────────────
+    function drawShotHint() {
+      if (state.phase === 'serving' && state.serverIsPlayer) {
+        const depth = state.serveDepth;
+        const label = depth === 'deep' ? '▲ DEEP SERVE' : depth === 'short' ? '▼ SHORT SERVE' : 'SERVE';
+        const color = depth === 'deep' ? '#5bc8ff' : depth === 'short' ? '#ffb347' : '#d4f532';
+        ctx.save();
+        ctx.font = 'bold 13px Georgia';
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.fillText(label, player.x + player.w + 18, player.y + player.h / 2 - 8);
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.font = '11px Georgia';
+        ctx.fillText('SPACE to serve', player.x + player.w + 18, player.y + player.h / 2 + 10);
+        ctx.restore();
+        return;
+      }
+      if (state.phase !== 'playing') return;
+      const deep  = keys['w'] || keys['W'];
+      const short = keys['s'] || keys['S'];
+      if (!deep && !short) return;
+      const label = deep ? '▲ DEEP' : '▼ SHORT';
+      const color = deep ? 'rgba(91,200,255,0.55)' : 'rgba(255,179,71,0.55)';
+      ctx.save();
+      ctx.font = 'bold 12px Georgia';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'left';
+      ctx.fillText(label, player.x + player.w + 18, H / 2);
+      ctx.restore();
+    }
+    function drawScores() {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath();
+      ctx.roundRect(W/2 - 108, 10, 216, 52, 8);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 30px Georgia';
+      ctx.fillStyle = '#d4f532';
+      ctx.fillText(`${state.playerScore}   –   ${state.aiScore}`, W/2, 46);
+
+      ctx.font = '10px Georgia';
+      ctx.fillStyle = '#888';
+      ctx.fillText('YOU', W/2 - 56, 56);
+      ctx.fillText('CPU', W/2 + 56, 56);
+    }
+
+    // ── Main draw ─────────────────────────────────────────────────
+    function draw() {
+      drawCourt();
+      drawNet();
+      drawRacket(player, true);
+      drawRacket(ai, false);
+      drawScores();
+      drawShotHint();
+      drawShotIndicator();
+      if (state.phase !== 'start') drawBall(ball.x, ball.y);
+    }
+
+    // ── Loop ──────────────────────────────────────────────────────
+    function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+    startBtn.addEventListener('click', () => {
+      if (state.phase === 'start' || state.phase === 'over') startGame();
+      else if (state.phase === 'paused') resumeGame();
+    });
+
+    showStart();
+    loop();
+  </script>
+</body>
+</html>
