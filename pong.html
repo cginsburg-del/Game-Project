@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tennis Pong</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #1b4d1e;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      font-family: Georgia, serif;
+      color: #fff;
+      overflow: hidden;
+    }
+
+    h1 {
+      font-size: 2rem;
+      letter-spacing: 0.35em;
+      margin-bottom: 10px;
+      color: #d4f532;
+      text-shadow: 0 2px 10px rgba(0,0,0,0.6);
+    }
+
+    #game-wrapper { position: relative; }
+
+    canvas {
+      display: block;
+      border: 3px solid #2a6b2e;
+      box-shadow: 0 8px 40px rgba(0,0,0,0.7);
+    }
+
+    #overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: rgba(0,0,0,0.76);
+      gap: 14px;
+      transition: opacity 0.25s;
+    }
+
+    #overlay.hidden { opacity: 0; pointer-events: none; }
+
+    #overlay-title {
+      font-size: 2.2rem;
+      letter-spacing: 0.2em;
+      color: #d4f532;
+      text-shadow: 0 0 20px rgba(212,245,50,0.5);
+    }
+
+    #overlay-subtitle {
+      font-size: 0.95rem;
+      color: #ccc;
+      text-align: center;
+      line-height: 1.9;
+      white-space: pre-line;
+    }
+
+    #start-btn {
+      margin-top: 8px;
+      padding: 13px 40px;
+      font-size: 1rem;
+      font-family: Georgia, serif;
+      font-weight: bold;
+      letter-spacing: 0.12em;
+      background: #d4f532;
+      color: #1b3a1b;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      transition: background 0.18s, transform 0.1s;
+    }
+
+    #start-btn:hover { background: #e0ff50; transform: scale(1.04); }
+
+    #controls-hint {
+      font-size: 0.78rem;
+      color: #666;
+      letter-spacing: 0.08em;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <h1>TENNIS PONG</h1>
+  <div id="game-wrapper">
+    <canvas id="canvas"></canvas>
+    <div id="overlay">
+      <div id="overlay-title">TENNIS PONG</div>
+      <div id="overlay-subtitle"></div>
+      <button id="start-btn">START GAME</button>
+      <div id="controls-hint"></div>
+    </div>
+  </div>
+
+  <script>
+    const canvas  = document.getElementById('canvas');
+    const ctx     = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+    const overlayTitle = document.getElementById('overlay-title');
+    const overlaySub   = document.getElementById('overlay-subtitle');
+    const startBtn     = document.getElementById('start-btn');
+    const controlsHint = document.getElementById('controls-hint');
+
+    const W = 800, H = 500;
+    canvas.width = W; canvas.height = H;
+
+    // ── Constants ─────────────────────────────────────────────────
+    const WINNING_SCORE  = 7;
+    const PADDLE_W       = 12;
+    const PADDLE_H       = 80;
+    const PADDLE_SPEED   = 6;
+    const WALL_OFFSET    = 22;
+    const BALL_R         = 9;
+    const BALL_SPEED_0   = 5;
+    const BALL_SPEED_MAX = 13;
+    const AI_SPEED       = 4.3;
+
+    // ── State ─────────────────────────────────────────────────────
+    const state  = { phase: 'start', playerScore: 0, aiScore: 0 };
+    const player = { x: WALL_OFFSET,                     y: H/2 - PADDLE_H/2, w: PADDLE_W, h: PADDLE_H };
+    const ai     = { x: W - WALL_OFFSET - PADDLE_W,      y: H/2 - PADDLE_H/2, w: PADDLE_W, h: PADDLE_H };
+    const ball   = { x: W/2, y: H/2, dx: 0, dy: 0 };
+
+    // ── Input ─────────────────────────────────────────────────────
+    const keys = {};
+    document.addEventListener('keydown', e => {
+      keys[e.key] = true;
+      if (e.key === ' ') {
+        e.preventDefault();
+        if (state.phase === 'start' || state.phase === 'over') { startGame(); return; }
+        if (state.phase === 'playing') pauseGame();
+        else if (state.phase === 'paused') resumeGame();
+      }
+      if (e.key === 'Escape') {
+        if (state.phase === 'playing') pauseGame();
+        else if (state.phase === 'paused') resumeGame();
+      }
+    });
+    document.addEventListener('keyup', e => { keys[e.key] = false; });
+
+    // ── Ball reset ────────────────────────────────────────────────
+    function resetBall(towardPlayer) {
+      ball.x = W/2; ball.y = H/2;
+      const angle = (Math.random() * Math.PI/3) - Math.PI/6;
+      const dir = (towardPlayer === undefined) ? (Math.random() < 0.5 ? 1 : -1)
+                                               : (towardPlayer ? -1 : 1);
+      ball.dx = dir * BALL_SPEED_0 * Math.cos(angle);
+      ball.dy = BALL_SPEED_0 * Math.sin(angle);
+    }
+
+    // ── Lifecycle ─────────────────────────────────────────────────
+    function startGame() {
+      state.playerScore = 0; state.aiScore = 0;
+      player.y = H/2 - PADDLE_H/2;
+      ai.y     = H/2 - PADDLE_H/2;
+      resetBall();
+      hideOverlay();
+      state.phase = 'playing';
+    }
+    function pauseGame()  { state.phase = 'paused';  showOverlay('PAUSED', '', 'RESUME', 'SPACE or ESC to resume'); }
+    function resumeGame() { hideOverlay(); state.phase = 'playing'; }
+
+    function showOverlay(title, sub, btn, hint) {
+      overlayTitle.textContent = title;
+      overlaySub.textContent   = sub;
+      startBtn.textContent     = btn;
+      controlsHint.textContent = hint;
+      overlay.classList.remove('hidden');
+    }
+    function hideOverlay() { overlay.classList.add('hidden'); }
+
+    function showStart() {
+      showOverlay(
+        'TENNIS PONG',
+        'Player vs Computer\nFirst to 7 points wins!',
+        'START GAME',
+        'W / S  or  ↑ / ↓  to move  •  SPACE to pause'
+      );
+    }
+    function showGameOver(winner) {
+      const title = winner === 'player' ? 'YOU WIN!' : 'AI WINS!';
+      showOverlay(title, `Score: ${state.playerScore} – ${state.aiScore}`, 'PLAY AGAIN', '');
+    }
+
+    // ── Update ────────────────────────────────────────────────────
+    function update() {
+      if (state.phase !== 'playing') return;
+
+      // Player input
+      if ((keys['w'] || keys['W'] || keys['ArrowUp'])   && player.y > 0)           player.y -= PADDLE_SPEED;
+      if ((keys['s'] || keys['S'] || keys['ArrowDown']) && player.y < H - PADDLE_H) player.y += PADDLE_SPEED;
+
+      // AI tracks ball
+      const aiMid = ai.y + PADDLE_H/2;
+      if (aiMid < ball.y - 4) ai.y = Math.min(ai.y + AI_SPEED, H - PADDLE_H);
+      else if (aiMid > ball.y + 4) ai.y = Math.max(ai.y - AI_SPEED, 0);
+
+      ball.x += ball.dx;
+      ball.y += ball.dy;
+
+      // Wall bounce
+      if (ball.y - BALL_R <= 0)  { ball.y = BALL_R;       ball.dy =  Math.abs(ball.dy); }
+      if (ball.y + BALL_R >= H)  { ball.y = H - BALL_R;   ball.dy = -Math.abs(ball.dy); }
+
+      // Player racket hit
+      if (ball.dx < 0 &&
+          ball.x - BALL_R <= player.x + player.w &&
+          ball.x + BALL_R >= player.x &&
+          ball.y >= player.y && ball.y <= player.y + player.h) {
+        ball.x = player.x + player.w + BALL_R;
+        reflect(player);
+      }
+
+      // AI racket hit
+      if (ball.dx > 0 &&
+          ball.x + BALL_R >= ai.x &&
+          ball.x - BALL_R <= ai.x + ai.w &&
+          ball.y >= ai.y && ball.y <= ai.y + ai.h) {
+        ball.x = ai.x - BALL_R;
+        reflect(ai);
+      }
+
+      // Score
+      if (ball.x < -BALL_R) { state.aiScore++;     checkWin('ai');     if (state.phase === 'playing') resetBall(false); }
+      if (ball.x > W + BALL_R) { state.playerScore++; checkWin('player'); if (state.phase === 'playing') resetBall(true);  }
+    }
+
+    function reflect(paddle) {
+      const rel   = (ball.y - (paddle.y + paddle.h/2)) / (paddle.h/2);
+      const angle = rel * (Math.PI / 3.5);
+      const dir   = ball.dx > 0 ? -1 : 1;
+      const speed = Math.min(Math.hypot(ball.dx, ball.dy) * 1.05, BALL_SPEED_MAX);
+      ball.dx = dir * speed * Math.cos(angle);
+      ball.dy = speed * Math.sin(angle);
+    }
+
+    function checkWin(scorer) {
+      if (state.playerScore >= WINNING_SCORE || state.aiScore >= WINNING_SCORE) {
+        state.phase = 'over';
+        showGameOver(scorer);
+      }
+    }
+
+    // ── Draw: Court ───────────────────────────────────────────────
+    function drawCourt() {
+      // Base grass surface
+      ctx.fillStyle = '#2d7a3a';
+      ctx.fillRect(0, 0, W, H);
+
+      // Mowing stripe bands (horizontal)
+      const sh = 45;
+      for (let y = 0; y < H; y += sh * 2) {
+        ctx.fillStyle = 'rgba(0,0,0,0.08)';
+        ctx.fillRect(0, y, W, sh);
+      }
+
+      // White boundary lines
+      ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+      ctx.lineWidth = 2.5;
+      const M = 22;
+      ctx.strokeRect(M, M, W - M*2, H - M*2);
+
+      // Service lines (vertical, one on each side of net)
+      const sL = W/2 - 175, sR = W/2 + 175;
+      ctx.beginPath(); ctx.moveTo(sL, M); ctx.lineTo(sL, H - M); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(sR, M); ctx.lineTo(sR, H - M); ctx.stroke();
+
+      // Center service line (horizontal, between service lines)
+      ctx.beginPath(); ctx.moveTo(sL, H/2); ctx.lineTo(sR, H/2); ctx.stroke();
+    }
+
+    // ── Draw: Net ─────────────────────────────────────────────────
+    function drawNet() {
+      const nx = W/2, nw = 7;
+
+      // Net shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.25)';
+      ctx.fillRect(nx - nw/2 + 2, 0, nw, H);
+
+      // Net body
+      ctx.fillStyle = '#111830';
+      ctx.fillRect(nx - nw/2, 0, nw, H);
+
+      // Horizontal mesh threads
+      ctx.strokeStyle = 'rgba(70,80,130,0.85)';
+      ctx.lineWidth = 0.5;
+      for (let y = 10; y < H; y += 13) {
+        ctx.beginPath(); ctx.moveTo(nx - nw/2, y); ctx.lineTo(nx + nw/2, y); ctx.stroke();
+      }
+      // Vertical mesh threads
+      for (let x = nx - nw/2 + 1.5; x < nx + nw/2; x += 2.5) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+      }
+
+      // White top band
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.fillRect(nx - nw/2, 0, nw, 5);
+
+      // Posts
+      ctx.fillStyle = '#b0b0b0';
+      ctx.fillRect(nx - nw/2 - 3, 0,    4, 20);
+      ctx.fillRect(nx + nw/2 - 1, 0,    4, 20);
+      ctx.fillRect(nx - nw/2 - 3, H-20, 4, 20);
+      ctx.fillRect(nx + nw/2 - 1, H-20, 4, 20);
+    }
+
+    // ── Draw: Racket ──────────────────────────────────────────────
+    function drawRacket(paddle, isPlayer) {
+      const cx  = paddle.x + paddle.w / 2;
+      const cy  = paddle.y + paddle.h / 2;
+      const rRx = 17;
+      const rRy = paddle.h / 2 - 1;
+
+      // Handle (stub going to the wall, hidden under wall edge)
+      ctx.fillStyle = '#6b3a1f';
+      const hThick = 10;
+      if (isPlayer) {
+        ctx.fillRect(0, cy - hThick/2, cx - rRx + 2, hThick);
+      } else {
+        ctx.fillRect(cx + rRx - 2, cy - hThick/2, W - (cx + rRx - 2), hThick);
+      }
+
+      // Grip wrapping stripes
+      ctx.fillStyle = '#3d1f0a';
+      const gripStart = isPlayer ? 2 : cx + rRx + 2;
+      const gripLen   = isPlayer ? (cx - rRx) : (W - cx - rRx - 4);
+      for (let i = 1; i <= 3; i++) {
+        const tx = isPlayer
+          ? gripStart + (i / 4) * gripLen
+          : cx + rRx + (i / 4) * gripLen;
+        ctx.fillRect(tx - 1, cy - hThick/2, 2.5, hThick);
+      }
+
+      // Racket head — outer frame
+      ctx.strokeStyle = '#5c3317';
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rRx, rRy, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Slightly lighter inner rim
+      ctx.strokeStyle = '#7a4520';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rRx - 3, rRy - 3, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Strings (clipped inside oval)
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, rRx - 4, rRy - 4, 0, 0, Math.PI * 2);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(210,195,140,0.88)';
+      ctx.lineWidth = 0.75;
+
+      const sp = 5;
+      for (let x = cx - rRx; x <= cx + rRx; x += sp) {
+        ctx.beginPath(); ctx.moveTo(x, cy - rRy); ctx.lineTo(x, cy + rRy); ctx.stroke();
+      }
+      for (let y = cy - rRy; y <= cy + rRy; y += sp) {
+        ctx.beginPath(); ctx.moveTo(cx - rRx, y); ctx.lineTo(cx + rRx, y); ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    // ── Draw: Tennis Ball ─────────────────────────────────────────
+    function drawBall(x, y) {
+      const r = BALL_R;
+
+      // Felt gradient
+      const grad = ctx.createRadialGradient(x - r*0.3, y - r*0.35, r*0.05, x, y, r);
+      grad.addColorStop(0, '#e2ff55');
+      grad.addColorStop(0.6, '#c8f000');
+      grad.addColorStop(1, '#8fac00');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Seam curves — clip to ball circle
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.clip();
+
+      ctx.strokeStyle = 'rgba(255,255,255,0.78)';
+      ctx.lineWidth = 1.4;
+      ctx.lineCap = 'round';
+
+      // Left seam
+      ctx.beginPath();
+      ctx.moveTo(x + r*0.12, y - r);
+      ctx.bezierCurveTo(x - r*0.85, y - r*0.35, x - r*0.85, y + r*0.35, x + r*0.12, y + r);
+      ctx.stroke();
+
+      // Right seam
+      ctx.beginPath();
+      ctx.moveTo(x - r*0.12, y - r);
+      ctx.bezierCurveTo(x + r*0.85, y - r*0.35, x + r*0.85, y + r*0.35, x - r*0.12, y + r);
+      ctx.stroke();
+
+      ctx.restore();
+
+      // Subtle specular highlight
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      ctx.beginPath();
+      ctx.ellipse(x - r*0.3, y - r*0.35, r*0.28, r*0.18, -0.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // ── Draw: Scoreboard ──────────────────────────────────────────
+    function drawScores() {
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.beginPath();
+      ctx.roundRect(W/2 - 108, 10, 216, 52, 8);
+      ctx.fill();
+
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 30px Georgia';
+      ctx.fillStyle = '#d4f532';
+      ctx.fillText(`${state.playerScore}   –   ${state.aiScore}`, W/2, 46);
+
+      ctx.font = '10px Georgia';
+      ctx.fillStyle = '#888';
+      ctx.fillText('YOU', W/2 - 56, 56);
+      ctx.fillText('CPU', W/2 + 56, 56);
+    }
+
+    // ── Main draw ─────────────────────────────────────────────────
+    function draw() {
+      drawCourt();
+      drawNet();
+      drawRacket(player, true);
+      drawRacket(ai, false);
+      drawScores();
+      if (state.phase !== 'start') drawBall(ball.x, ball.y);
+    }
+
+    // ── Loop ──────────────────────────────────────────────────────
+    function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+    startBtn.addEventListener('click', () => {
+      if (state.phase === 'start' || state.phase === 'over') startGame();
+      else if (state.phase === 'paused') resumeGame();
+    });
+
+    showStart();
+    loop();
+  </script>
+</body>
+</html>
